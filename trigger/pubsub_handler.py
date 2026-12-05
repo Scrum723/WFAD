@@ -10,12 +10,43 @@ Pub/Sub push envelope is also accepted: message.data is base64 JSON.
 from __future__ import annotations
 
 import base64
+import hmac
 import json
+import os
 import uuid
 from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+
+
+TRIGGER_SECRET_ENV = "WFAD_TRIGGER_SECRET"
+TRIGGER_SECRET_HEADER = "X-WFAD-Trigger-Secret"
+
+
+def _secret_matches(provided: str, expected: str) -> bool:
+    return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
+
+
+def check_trigger_secret(request: Request, *, allow_query_token: bool = False) -> JSONResponse | None:
+    """Return None when the caller proved the shared secret, else an error response.
+
+    Accepted: header X-WFAD-Trigger-Secret, or Authorization: Bearer <secret>.
+    /pubsub also accepts ?token=<secret> because Pub/Sub push cannot add headers.
+    Fails closed (503) when WFAD_TRIGGER_SECRET is not configured.
+    """
+    expected = os.environ.get(TRIGGER_SECRET_ENV, "")
+    if not expected:
+        return JSONResponse({"status": "error", "error": "trigger secret not configured"}, status_code=503)
+    candidates = [request.headers.get(TRIGGER_SECRET_HEADER, "")]
+    auth = request.headers.get("Authorization", "")
+    if auth.lower().startswith("bearer "):
+        candidates.append(auth[7:].strip())
+    if allow_query_token:
+        candidates.append(request.query_params.get("token", ""))
+    if any(c and _secret_matches(c, expected) for c in candidates):
+        return None
+    return JSONResponse({"status": "error", "error": "unauthorized"}, status_code=401)
 
 
 def parse_trigger_body(body: dict[str, Any]) -> dict[str, str]:
@@ -108,8 +139,20 @@ def register_trigger_routes(app: FastAPI) -> None:
         return {"status": "ok", "product": "WFAD"}
 
     @app.post("/trigger")
-    @app.post("/pubsub")
     async def trigger(request: Request) -> JSONResponse:
+        denied = check_trigger_secret(request)
+        if denied is not None:
+            return denied
+        return await _run_trigger(request)
+
+    @app.post("/pubsub")
+    async def pubsub(request: Request) -> JSONResponse:
+        denied = check_trigger_secret(request, allow_query_token=True)
+        if denied is not None:
+            return denied
+        return await _run_trigger(request)
+
+    async def _run_trigger(request: Request) -> JSONResponse:
         try:
             body = await request.json()
         except Exception:  # noqa: BLE001
