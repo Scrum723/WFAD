@@ -18,7 +18,8 @@ AGENT_DIR = os.path.dirname(os.path.abspath(__file__))
 # a SQLAlchemy URL if you want persistence (requires sqlalchemy).
 SESSION_SERVICE_URI = os.environ.get("SESSION_SERVICE_URI")
 ALLOWED_ORIGINS = ["http://localhost", "http://localhost:8080", "*"]
-SERVE_WEB_INTERFACE = True
+# The ADK dev web UI is off unless WFAD_ENABLE_WEB_UI=true (local debugging only).
+SERVE_WEB_INTERFACE = os.environ.get("WFAD_ENABLE_WEB_UI", "").strip().lower() in ("1", "true", "yes")
 
 
 def _build_app() -> FastAPI:
